@@ -30,7 +30,10 @@
 #define TRACK17_REG_URL "https://api.17track.net/track/v2.2/register"
 #define TRACK17_INFO_URL "https://api.17track.net/track/v2.2/gettrackinfo"
 #define LAPOSTE_API_BASE "https://api.laposte.fr/suivi/v2/idships/"
-#define CAINIAO_API_BASE "https://global.cainiao.com/global/detail.json?lang=fr-FR&mailNos="
+#define CAINIAO_API_BASE_FR "https://global.cainiao.com/global/detail.json?lang=fr-FR&mailNos="
+#define CAINIAO_API_BASE_EN "https://global.cainiao.com/global/detail.json?lang=en-US&mailNos="
+
+#define TR(fr_s, en_s) (g_lang_en ? (en_s) : (fr_s))
 
 #define AUTO_REFRESH_SEC 900 // 15 minutes
 #define MAX_PARCELS 10
@@ -81,7 +84,8 @@ typedef enum {
 } AppViewId;
 
 typedef enum {
-    OptApiProvider = 0,
+    OptLang = 0,
+    OptApiProvider,
     OptApiKey,
     OptToggleAlert,
     OptToggleJingle,
@@ -105,6 +109,7 @@ typedef enum {
 } TextInputMode;
 
 static TextInputMode g_active_text_mode = TextModeSsid;
+static bool g_lang_en = false; // Default: French (FR), toggleable to English (EN) in Options
 
 typedef enum {
     AppEvtRefresh = (1 << 0),
@@ -148,6 +153,7 @@ typedef struct {
     bool wifi_ok;
     bool alert_enabled;
     bool auto_refresh;
+    bool lang_en;
     char status_msg[40];
     char last_update[12];
     uint16_t countdown;
@@ -205,6 +211,7 @@ typedef struct {
     volatile bool alert_enabled;
     volatile bool backlight_always_on;
     volatile bool jingle_enabled;
+    volatile bool lang_en;
     volatile uint16_t countdown;
 } ColisApp;
 
@@ -489,15 +496,16 @@ static void map_17track_carrier_id(int cid, char* out, size_t out_size) {
     }
 }
 
-static const char* weekday_fr(int y, int m, int d) {
-    // Sakamoto's algorithm: 0=Dim, 1=Lun, 2=Mar, 3=Mer, 4=Jeu, 5=Ven, 6=Sam
+static const char* weekday_label(int y, int m, int d) {
+    // Sakamoto's algorithm: 0=Sun/Dim .. 6=Sat/Sam
     static const int t[12] = {0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4};
-    static const char* days[7] = {"Dim", "Lun", "Mar", "Mer", "Jeu", "Ven", "Sam"};
+    static const char* days_fr[7] = {"Dim", "Lun", "Mar", "Mer", "Jeu", "Ven", "Sam"};
+    static const char* days_en[7] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
     if(m < 1 || m > 12 || d < 1 || d > 31) return "";
     if(m < 3) y -= 1;
     int w = (y + y / 4 - y / 100 + y / 400 + t[m - 1] + d) % 7;
     if(w < 0) w += 7;
-    return days[w];
+    return g_lang_en ? days_en[w] : days_fr[w];
 }
 
 static void format_iso_eta_window_fr(
@@ -514,7 +522,7 @@ static void format_iso_eta_window_fr(
                 (from_iso[2] - '0') * 10 + (from_iso[3] - '0');
         int mo = (from_iso[5] - '0') * 10 + (from_iso[6] - '0');
         int d = (from_iso[8] - '0') * 10 + (from_iso[9] - '0');
-        const char* wd = weekday_fr(y, mo, d);
+        const char* wd = weekday_label(y, mo, d);
 
         bool has_from_hm =
             (strlen(from_iso) >= 16 && (from_iso[10] == 'T' || from_iso[10] == ' ') &&
@@ -537,7 +545,16 @@ static void format_iso_eta_window_fr(
         if(has_from_hm) {
             char hh[3] = {from_iso[11], from_iso[12], '\0'};
             char mi[3] = {from_iso[14], from_iso[15], '\0'};
-            snprintf(out, out_size, "%s %02d/%02d avant %s:%s", wd, d, mo, hh, mi);
+            snprintf(
+                out,
+                out_size,
+                "%s %02d/%02d %s %s:%s",
+                wd,
+                d,
+                mo,
+                TR("avant", "by"),
+                hh,
+                mi);
         } else {
             snprintf(out, out_size, "%s %02d/%02d", wd, d, mo);
         }
@@ -682,7 +699,7 @@ static void map_status_to_step(
     bool* out_exception) {
     if(!raw_status || !*raw_status) {
         *out_step = 1;
-        snprintf(out_label, label_sz, "En attente");
+        snprintf(out_label, label_sz, "%s", TR("En attente", "Pending"));
         return;
     }
 
@@ -691,45 +708,45 @@ static void map_status_to_step(
        ci_contains(raw_status, "incident")) {
         *out_exception = true;
         if(*out_step < 3) *out_step = 3;
-        snprintf(out_label, label_sz, "Incident");
+        snprintf(out_label, label_sz, "%s", TR("Incident", "Exception"));
         return;
     }
     if(ci_contains(raw_status, "delivered") || ci_contains(raw_status, "sign") ||
        ci_contains(raw_status, "livre") || ci_contains(raw_status, "distribue")) {
         *out_step = 5;
-        snprintf(out_label, label_sz, "Livre !");
+        snprintf(out_label, label_sz, "%s", TR("Livre !", "Delivered!"));
         return;
     }
     if(ci_contains(raw_status, "pickup") || ci_contains(raw_status, "relais") ||
        ci_contains(raw_status, "available_for_pickup")) {
         *out_step = 4;
-        snprintf(out_label, label_sz, "Point relais");
+        snprintf(out_label, label_sz, "%s", TR("Point relais", "Pickup ready"));
         return;
     }
     if(ci_contains(raw_status, "out_for_delivery") || ci_contains(raw_status, "outfordelivery") ||
        ci_contains(raw_status, "delivering") || ci_contains(raw_status, "en livraison")) {
         *out_step = 4;
-        snprintf(out_label, label_sz, "En livraison");
+        snprintf(out_label, label_sz, "%s", TR("En livraison", "Out for deliv."));
         return;
     }
     if(ci_contains(raw_status, "picked") || ci_contains(raw_status, "pris en charge") ||
        ci_contains(raw_status, "collected") || ci_contains(raw_status, "accept")) {
         *out_step = 2;
-        snprintf(out_label, label_sz, "Pris en charge");
+        snprintf(out_label, label_sz, "%s", TR("Pris en charge", "Picked up"));
         return;
     }
     if(ci_contains(raw_status, "transit") || ci_contains(raw_status, "route") ||
        ci_contains(raw_status, "hub") || ci_contains(raw_status, "customs") ||
        ci_contains(raw_status, "depart") || ci_contains(raw_status, "arriv")) {
         *out_step = 3;
-        snprintf(out_label, label_sz, "En route");
+        snprintf(out_label, label_sz, "%s", TR("En route", "In transit"));
         return;
     }
     if(ci_contains(raw_status, "info") || ci_contains(raw_status, "pending") ||
        ci_contains(raw_status, "label") || ci_contains(raw_status, "etiquette") ||
        ci_contains(raw_status, "notfound") || ci_contains(raw_status, "created")) {
         *out_step = 1;
-        snprintf(out_label, label_sz, "Etiquette creee");
+        snprintf(out_label, label_sz, "%s", TR("Etiquette creee", "Label created"));
         return;
     }
 
@@ -882,12 +899,17 @@ static void load_settings_config(ColisApp* app) {
         char buf[64];
         size_t rd = storage_file_read(file, buf, sizeof(buf) - 1);
         buf[rd] = '\0';
-        int a = 1, j = 1, r = 1, b = 1;
-        if(sscanf(buf, "%d %d %d %d", &a, &j, &r, &b) == 4) {
+        int a = 1, j = 1, r = 1, b = 1, l = 0;
+        int n = sscanf(buf, "%d %d %d %d %d", &a, &j, &r, &b, &l);
+        if(n >= 4) {
             app->alert_enabled = (a != 0);
             app->jingle_enabled = (j != 0);
             app->auto_refresh = (r != 0);
             app->backlight_always_on = (b != 0);
+            if(n >= 5) {
+                app->lang_en = (l != 0);
+                g_lang_en = app->lang_en;
+            }
         }
         storage_file_close(file);
     }
@@ -902,15 +924,16 @@ static void save_settings_config(const ColisApp* app) {
 
     File* file = storage_file_alloc(storage);
     if(storage_file_open(file, SETTINGS_CFG_PATH, FSAM_WRITE, FSOM_CREATE_ALWAYS)) {
-        char buf[32];
+        char buf[40];
         int len = snprintf(
             buf,
             sizeof(buf),
-            "%d\n%d\n%d\n%d\n",
+            "%d\n%d\n%d\n%d\n%d\n",
             app->alert_enabled ? 1 : 0,
             app->jingle_enabled ? 1 : 0,
             app->auto_refresh ? 1 : 0,
-            app->backlight_always_on ? 1 : 0);
+            app->backlight_always_on ? 1 : 0,
+            app->lang_en ? 1 : 0);
         if(len > 0) {
             storage_file_write(file, buf, (size_t)len);
         }
@@ -1651,8 +1674,8 @@ static void sync_model_header(ColisApp* app) {
         ColisModel * m,
         {
             if(app->parcel_count == 0) {
-                snprintf(m->carrier, sizeof(m->carrier), "COLIS");
-                snprintf(m->parcel_name, sizeof(m->parcel_name), "Suivi Colis");
+                snprintf(m->carrier, sizeof(m->carrier), "%s", TR("COLIS", "TRACK"));
+                snprintf(m->parcel_name, sizeof(m->parcel_name), "%s", TR("Suivi Colis", "Parcel Track"));
                 m->tracking_num[0] = '\0';
                 m->no_parcels = true;
             } else {
@@ -1666,6 +1689,7 @@ static void sync_model_header(ColisApp* app) {
             }
             m->alert_enabled = app->alert_enabled;
             m->auto_refresh = app->auto_refresh;
+            m->lang_en = app->lang_en;
             m->countdown = app->countdown;
         },
         true);
@@ -1686,12 +1710,12 @@ static void set_status(ColisApp* app, const char* msg, bool loading) {
 }
 
 static bool ensure_board_and_wifi(ColisApp* app) {
-    set_status(app, "Ping module WiFi...", true);
+    set_status(app, TR("Ping module WiFi...", "Ping WiFi board..."), true);
     app->fhttp->last_response[0] = '\0';
     flipper_http_send_command(app->fhttp, HTTP_CMD_PING);
     if(!wait_for_response_line(app, 2500) ||
        strstr(app->fhttp->last_response, "[PONG]") == NULL) {
-        set_status(app, "Module WiFi non detecte", false);
+        set_status(app, TR("Module WiFi non detecte", "WiFi board not found"), false);
         with_view_model(app->main_view, ColisModel * m, { m->wifi_ok = false; }, true);
         return false;
     }
@@ -1704,7 +1728,7 @@ static bool ensure_board_and_wifi(ColisApp* app) {
         return true;
     }
 
-    set_status(app, "Connexion WiFi...", true);
+    set_status(app, TR("Connexion WiFi...", "Connecting WiFi..."), true);
     if(strlen(app->ssid) > 0) {
         app->fhttp->last_response[0] = '\0';
         flipper_http_save_wifi(app->fhttp, app->ssid, app->password);
@@ -1728,7 +1752,7 @@ static bool ensure_board_and_wifi(ColisApp* app) {
         furi_delay_ms(500);
     }
 
-    set_status(app, "WiFi non connecte [Opt>]", false);
+    set_status(app, TR("WiFi non connecte [Opt>]", "WiFi disconnected [Opt>]"), false);
     with_view_model(app->main_view, ColisModel * m, { m->wifi_ok = false; }, true);
     return false;
 }
@@ -1785,7 +1809,11 @@ static void do_fetch_parcel(ColisApp* app) {
                 m->loading = false;
                 m->needs_api_key = true;
                 m->fetch_error = false;
-                snprintf(m->status_msg, sizeof(m->status_msg), "Cle API requise [Opt>]");
+                snprintf(
+                    m->status_msg,
+                    sizeof(m->status_msg),
+                    "%s",
+                    TR("Cle API requise [Opt>]", "API key needed [Opt>]"));
             },
             true);
         return;
@@ -1797,7 +1825,7 @@ static void do_fetch_parcel(ColisApp* app) {
     }
 
     char load_txt[36];
-    snprintf(load_txt, sizeof(load_txt), "MAJ %s...", PROVIDER_NAMES[prov]);
+    snprintf(load_txt, sizeof(load_txt), "%s %s...", TR("MAJ", "Sync"), PROVIDER_NAMES[prov]);
     set_status(app, load_txt, true);
 
     ColisModel parsed;
@@ -1848,7 +1876,13 @@ static void do_fetch_parcel(ColisApp* app) {
             sizeof(headers),
             "{\"Accept\":\"application/json\",\"X-Okapi-Key\":\"%s\"}",
             app->api_key);
-        snprintf(url, sizeof(url), "%s%s?lang=fr_FR", LAPOSTE_API_BASE, pe->number);
+        snprintf(
+            url,
+            sizeof(url),
+            "%s%s?lang=%s",
+            LAPOSTE_API_BASE,
+            pe->number,
+            g_lang_en ? "en_GB" : "fr_FR");
         ok = send_http_and_wait(app, GET, url, headers, NULL);
         const char* body = (app->resp_len > 20) ? app->resp_buf : app->fhttp->last_response;
         if(ok) parsed_ok = parse_laposte_json(body, &parsed);
@@ -1859,14 +1893,21 @@ static void do_fetch_parcel(ColisApp* app) {
         if(ok) parsed_ok = parse_custom_json(body, &parsed);
     } else {
         // ProviderCainiao (free, zero API key!)
-        snprintf(url, sizeof(url), "%s%s", CAINIAO_API_BASE, pe->number);
+        snprintf(
+            url,
+            sizeof(url),
+            "%s%s",
+            g_lang_en ? CAINIAO_API_BASE_EN : CAINIAO_API_BASE_FR,
+            pe->number);
         ok = send_http_and_wait(app, GET, url, "{\"Accept\":\"application/json\"}", NULL);
         const char* body = (app->resp_len > 20) ? app->resp_buf : app->fhttp->last_response;
         if(ok) parsed_ok = parse_cainiao_json(body, &parsed);
     }
 
     if(parsed_ok) {
-        localize_model_fr(&parsed);
+        if(!g_lang_en) {
+            localize_model_fr(&parsed);
+        }
         DateTime dt;
         furi_hal_rtc_get_datetime(&dt);
         snprintf(parsed.last_update, sizeof(parsed.last_update), "%02u:%02u", dt.hour, dt.minute);
@@ -1901,6 +1942,7 @@ static void do_fetch_parcel(ColisApp* app) {
                 m->wifi_ok = true;
                 m->alert_enabled = app->alert_enabled;
                 m->auto_refresh = app->auto_refresh;
+                m->lang_en = app->lang_en;
                 m->countdown = app->countdown;
                 m->history_mode = keep_hist;
                 m->history_idx =
@@ -1935,9 +1977,16 @@ static void do_fetch_parcel(ColisApp* app) {
                 m->fetch_error = !need_key_hint;
                 if(need_key_hint) {
                     snprintf(
-                        m->status_msg, sizeof(m->status_msg), "Cle Ship24/17T [Opt>]");
+                        m->status_msg,
+                        sizeof(m->status_msg),
+                        "%s",
+                        TR("Cle Ship24/17T [Opt>]", "Ship24/17T key [Opt>]"));
                 } else {
-                    snprintf(m->status_msg, sizeof(m->status_msg), "Err API / Colis inconnu");
+                    snprintf(
+                        m->status_msg,
+                        sizeof(m->status_msg),
+                        "%s",
+                        TR("Err API / Colis inconnu", "API err / Not found"));
                 }
             },
             true);
@@ -1957,18 +2006,19 @@ static void scan_select_callback(void* context, uint32_t index) {
         g_active_text_mode = TextModePass;
         strncpy(app->text_buf, app->password, PASS_MAX_LEN - 1);
         app->text_buf[PASS_MAX_LEN - 1] = '\0';
-        text_input_set_header_text(app->text_input, "Mot de passe WiFi:");
+        text_input_set_header_text(
+            app->text_input, TR("Mot de passe WiFi:", "WiFi password:"));
         view_dispatcher_switch_to_view(app->view_dispatcher, ViewTextInput);
     }
 }
 
 static void do_wifi_scan(ColisApp* app) {
-    set_status(app, "Scan WiFi en cours...", true);
+    set_status(app, TR("Scan WiFi en cours...", "Scanning WiFi..."), true);
     app->fhttp->last_response[0] = '\0';
     flipper_http_send_command(app->fhttp, HTTP_CMD_PING);
     if(!wait_for_response_line(app, 2000) ||
        strstr(app->fhttp->last_response, "[PONG]") == NULL) {
-        set_status(app, "Module WiFi non detecte", false);
+        set_status(app, TR("Module WiFi non detecte", "WiFi board not found"), false);
         return;
     }
 
@@ -2011,9 +2061,14 @@ static void do_wifi_scan(ColisApp* app) {
     }
 
     submenu_reset(app->scan_menu);
-    submenu_set_header(app->scan_menu, "Choisir un WiFi:");
+    submenu_set_header(app->scan_menu, TR("Choisir un WiFi:", "Choose WiFi:"));
     if(app->scan_count == 0) {
-        submenu_add_item(app->scan_menu, "(Aucun reseau trouve)", 99, NULL, NULL);
+        submenu_add_item(
+            app->scan_menu,
+            TR("(Aucun reseau trouve)", "(No networks found)"),
+            99,
+            NULL,
+            NULL);
     } else {
         for(uint8_t i = 0; i < app->scan_count; i++) {
             submenu_add_item(app->scan_menu, app->scan_ssids[i], i, scan_select_callback, app);
@@ -2027,13 +2082,13 @@ static void do_wifi_scan(ColisApp* app) {
 static void do_wifi_save_and_connect(ColisApp* app) {
     save_wifi_config(app);
     view_dispatcher_switch_to_view(app->view_dispatcher, ViewMain);
-    set_status(app, "Sauvegarde WiFi...", true);
+    set_status(app, TR("Sauvegarde WiFi...", "Saving WiFi..."), true);
 
     app->fhttp->last_response[0] = '\0';
     flipper_http_send_command(app->fhttp, HTTP_CMD_PING);
     if(!wait_for_response_line(app, 2000) ||
        strstr(app->fhttp->last_response, "[PONG]") == NULL) {
-        set_status(app, "Module WiFi non detecte", false);
+        set_status(app, TR("Module WiFi non detecte", "WiFi board not found"), false);
         return;
     }
 
@@ -2367,15 +2422,26 @@ static void main_view_draw_cb(Canvas* canvas, void* model_ptr) {
 
     if(m->no_parcels) {
         canvas_set_font(canvas, FontPrimary);
-        canvas_draw_str_aligned(canvas, 64, 23, AlignCenter, AlignCenter, "Aucun colis");
+        canvas_draw_str_aligned(
+            canvas, 64, 23, AlignCenter, AlignCenter, m->lang_en ? "No parcels" : "Aucun colis");
         canvas_set_font(canvas, FontSecondary);
         canvas_draw_str_aligned(canvas, 64, 36, AlignCenter, AlignCenter, "1. WiFi & API [Opt>]");
         canvas_draw_str_aligned(
-            canvas, 64, 46, AlignCenter, AlignCenter, "2. Ajouter [OK / <Colis]");
+            canvas,
+            64,
+            46,
+            AlignCenter,
+            AlignCenter,
+            m->lang_en ? "2. Add [OK / <List]" : "2. Ajouter [OK / <Colis]");
     } else if(!m->has_data) {
         canvas_set_font(canvas, FontPrimary);
         canvas_draw_str_aligned(
-            canvas, 64, 25, AlignCenter, AlignCenter, m->loading ? "Suivi en cours..." : m->carrier);
+            canvas,
+            64,
+            25,
+            AlignCenter,
+            AlignCenter,
+            m->loading ? (m->lang_en ? "Tracking..." : "Suivi en cours...") : m->carrier);
         canvas_set_font(canvas, FontSecondary);
         canvas_draw_str_aligned(
             canvas,
@@ -2436,14 +2502,15 @@ static void main_view_draw_cb(Canvas* canvas, void* model_ptr) {
         // 5-step timeline at y=27
         draw_progress_timeline(canvas, m->step);
 
-        // Row 3 (baseline y=41, pill y=33..41): [box] Liv [Lun 04/01] av. 15:15
+        // Row 3 (baseline y=41, pill y=33..41): [box] Liv/ETA [Lun 04/01] avant/by 15:15
         draw_box_icon(canvas, 2, 35);
         if(m->eta[0]) {
             char dpart[18], tpart[20];
             split_date_time(m->eta, dpart, sizeof(dpart), tpart, sizeof(tpart));
             canvas_set_font(canvas, FontSecondary);
-            canvas_draw_str(canvas, 9, 41, "Liv");
-            int cx = 24;
+            const char* eta_lbl = m->lang_en ? "ETA" : "Liv";
+            canvas_draw_str(canvas, 9, 41, eta_lbl);
+            int cx = 9 + (int)canvas_string_width(canvas, eta_lbl) + 3;
             cx += draw_date_pill(canvas, cx, 41, dpart) + 3;
             if(tpart[0] && cx < 124) {
                 canvas_set_font(canvas, FontSecondary);
@@ -2489,29 +2556,35 @@ static void main_view_draw_cb(Canvas* canvas, void* model_ptr) {
     }
 
     // Bottom 3-pill bar (y=53..63)
-    uint16_t lw = draw_left_pill(canvas, "Colis");
+    uint16_t lw = draw_left_pill(canvas, m->lang_en ? "List" : "Colis");
     uint16_t rw = draw_right_pill(canvas, "Opt");
 
     if(m->loading) {
-        draw_center_pill(canvas, "MAJ...", true, false, lw, rw);
+        draw_center_pill(canvas, m->lang_en ? "Sync..." : "MAJ...", true, false, lw, rw);
     } else if(m->needs_api_key) {
-        draw_center_pill(canvas, "Cle API", true, false, lw, rw);
+        draw_center_pill(canvas, m->lang_en ? "API Key" : "Cle API", true, false, lw, rw);
     } else if(m->fetch_error) {
-        draw_center_pill(canvas, "! Reseau", true, false, lw, rw);
+        draw_center_pill(canvas, m->lang_en ? "! Net" : "! Reseau", true, false, lw, rw);
     } else if(m->history_mode && m->event_count > 0) {
         char mid[16];
-        snprintf(mid, sizeof(mid), "Hist %u/%u", m->history_idx + 1, m->event_count);
+        snprintf(
+            mid,
+            sizeof(mid),
+            "%s %u/%u",
+            m->lang_en ? "Log" : "Hist",
+            m->history_idx + 1,
+            m->event_count);
         draw_center_pill(canvas, mid, false, false, lw, rw);
     } else if(m->no_parcels) {
-        draw_center_pill(canvas, "Ajouter", false, true, lw, rw);
+        draw_center_pill(canvas, m->lang_en ? "Add" : "Ajouter", false, true, lw, rw);
     } else if(m->is_cached && m->last_update[0]) {
         char mid[20];
-        snprintf(mid, sizeof(mid), "Mem %.5s", m->last_update);
+        snprintf(mid, sizeof(mid), "%s %.5s", m->lang_en ? "Old" : "Mem", m->last_update);
         draw_center_pill(canvas, mid, false, true, lw, rw);
     } else if(m->has_data && m->last_update[0]) {
         draw_center_pill(canvas, m->last_update, false, true, lw, rw);
     } else {
-        draw_center_pill(canvas, "Maj", false, true, lw, rw);
+        draw_center_pill(canvas, m->lang_en ? "Sync" : "Maj", false, true, lw, rw);
     }
 }
 
@@ -2548,7 +2621,8 @@ static bool main_view_input_cb(InputEvent* event, void* context) {
                 app->text_buf[0] = '\0';
                 text_input_set_result_callback(
                     app->text_input, text_input_done_cb, app, app->text_buf, TRACK_NUM_LEN, false);
-                text_input_set_header_text(app->text_input, "Numero de suivi:");
+                text_input_set_header_text(
+                    app->text_input, TR("Numero de suivi:", "Tracking number:"));
                 view_dispatcher_switch_to_view(app->view_dispatcher, ViewTextInput);
             } else {
                 app->countdown = AUTO_REFRESH_SEC;
@@ -2627,11 +2701,13 @@ static void select_active_parcel(ColisApp* app, uint8_t idx, bool trigger_fetch)
             ColisModel * m,
             {
                 memset(m, 0, sizeof(ColisModel));
-                snprintf(m->carrier, sizeof(m->carrier), "COLIS");
-                snprintf(m->parcel_name, sizeof(m->parcel_name), "Suivi Colis");
+                snprintf(m->carrier, sizeof(m->carrier), "%s", TR("COLIS", "TRACK"));
+                snprintf(
+                    m->parcel_name, sizeof(m->parcel_name), "%s", TR("Suivi Colis", "Parcel Track"));
                 m->no_parcels = true;
                 m->alert_enabled = app->alert_enabled;
                 m->auto_refresh = app->auto_refresh;
+                m->lang_en = app->lang_en;
                 m->countdown = app->countdown;
             },
             true);
@@ -2658,7 +2734,11 @@ static void select_active_parcel(ColisApp* app, uint8_t idx, bool trigger_fetch)
             m->countdown = app->countdown;
 
             if(!load_parcel_cache(pe->number, m)) {
-                snprintf(m->status_msg, sizeof(m->status_msg), "Appuyer OK pour MAJ");
+                snprintf(
+                    m->status_msg,
+                    sizeof(m->status_msg),
+                    "%s",
+                    TR("Appuyer OK pour MAJ", "Press OK to sync"));
             }
         },
         true);
@@ -2710,7 +2790,7 @@ static void text_input_done_cb(void* context) {
         app->text_buf[sizeof(app->text_buf) - 1] = '\0';
         text_input_set_result_callback(
             app->text_input, text_input_done_cb, app, app->text_buf, PARCEL_NAME_LEN, false);
-        text_input_set_header_text(app->text_input, "Nom du colis:");
+        text_input_set_header_text(app->text_input, TR("Nom du colis:", "Parcel name:"));
         view_dispatcher_switch_to_view(app->view_dispatcher, ViewTextInput);
     } else if(app->text_mode == TextModeNewParcelName) {
         if(app->parcel_count < MAX_PARCELS) {
@@ -2757,6 +2837,16 @@ static void text_input_done_cb(void* context) {
 static void options_menu_cb(void* context, uint32_t index) {
     ColisApp* app = (ColisApp*)context;
     switch(index) {
+    case OptLang:
+        app->lang_en = !app->lang_en;
+        g_lang_en = app->lang_en;
+        save_settings_config(app);
+        sync_model_header(app);
+        rebuild_options_menu(app);
+        if(app->parcel_count > 0 && !app->busy) {
+            furi_thread_flags_set(app->worker_thread_id, AppEvtRefresh);
+        }
+        break;
     case OptApiProvider:
         app->provider = (ApiProvider)((app->provider + 1) % ProviderCount);
         save_api_config(app);
@@ -2771,8 +2861,9 @@ static void options_menu_cb(void* context, uint32_t index) {
             app->text_input, text_input_done_cb, app, app->text_buf, TEXT_BUF_LEN, false);
         text_input_set_header_text(
             app->text_input,
-            app->provider == ProviderCustom ? "URL Proxy (ex: https://...)" :
-                                              "Cle API (Ship24/17T/LaPoste):");
+            app->provider == ProviderCustom ?
+                TR("URL Proxy (ex: https://...)", "Proxy URL (https://...)") :
+                TR("Cle API (Ship24/17T/LaPoste):", "API Key (Ship24/17TRACK):"));
         view_dispatcher_switch_to_view(app->view_dispatcher, ViewTextInput);
         break;
     case OptToggleAlert:
@@ -2819,7 +2910,8 @@ static void options_menu_cb(void* context, uint32_t index) {
         app->text_buf[SSID_MAX_LEN - 1] = '\0';
         text_input_set_result_callback(
             app->text_input, text_input_done_cb, app, app->text_buf, SSID_MAX_LEN, false);
-        text_input_set_header_text(app->text_input, "Nom du reseau (SSID):");
+        text_input_set_header_text(
+            app->text_input, TR("Nom du reseau (SSID):", "WiFi network (SSID):"));
         view_dispatcher_switch_to_view(app->view_dispatcher, ViewTextInput);
         break;
     case OptWifiPass:
@@ -2829,7 +2921,8 @@ static void options_menu_cb(void* context, uint32_t index) {
         app->text_buf[PASS_MAX_LEN - 1] = '\0';
         text_input_set_result_callback(
             app->text_input, text_input_done_cb, app, app->text_buf, PASS_MAX_LEN, false);
-        text_input_set_header_text(app->text_input, "Mot de passe WiFi:");
+        text_input_set_header_text(
+            app->text_input, TR("Mot de passe WiFi:", "WiFi password:"));
         view_dispatcher_switch_to_view(app->view_dispatcher, ViewTextInput);
         break;
     case OptWifiConnect:
@@ -2844,45 +2937,66 @@ static void rebuild_options_menu(ColisApp* app) {
     submenu_reset(app->options_menu);
     submenu_set_header(app->options_menu, "Options & WiFi");
 
+    submenu_add_item(
+        app->options_menu, TR("Langue: FR", "Lang: EN"), OptLang, options_menu_cb, app);
+
     char prov_lbl[32];
     snprintf(prov_lbl, sizeof(prov_lbl), "API: %s", PROVIDER_NAMES[app->provider]);
     submenu_add_item(app->options_menu, prov_lbl, OptApiProvider, options_menu_cb, app);
 
     submenu_add_item(
         app->options_menu,
-        app->api_key[0] ? "Cle API: [OK] Modifier" : "Saisir Cle API...",
+        app->api_key[0] ? TR("Cle API: [OK] Modifier", "API Key: [OK] Edit") :
+                          TR("Saisir Cle API...", "Enter API Key..."),
         OptApiKey,
         options_menu_cb,
         app);
     submenu_add_item(
         app->options_menu,
-        app->alert_enabled ? "Vibreur MAJ: ON" : "Vibreur MAJ: OFF",
+        app->alert_enabled ? TR("Vibreur MAJ: ON", "Vibrate alert: ON") :
+                             TR("Vibreur MAJ: OFF", "Vibrate alert: OFF"),
         OptToggleAlert,
         options_menu_cb,
         app);
     submenu_add_item(
         app->options_menu,
-        app->jingle_enabled ? "Sonnerie MAJ: ON" : "Sonnerie MAJ: OFF",
+        app->jingle_enabled ? TR("Sonnerie MAJ: ON", "Sound chime: ON") :
+                              TR("Sonnerie MAJ: OFF", "Sound chime: OFF"),
         OptToggleJingle,
         options_menu_cb,
         app);
     submenu_add_item(
         app->options_menu,
-        app->auto_refresh ? "Auto-MAJ 15m: ON" : "Auto-MAJ 15m: OFF",
+        app->auto_refresh ? TR("Auto-MAJ 15m: ON", "Auto-sync 15m: ON") :
+                            TR("Auto-MAJ 15m: OFF", "Auto-sync 15m: OFF"),
         OptToggleAutoRefresh,
         options_menu_cb,
         app);
     submenu_add_item(
         app->options_menu,
-        app->backlight_always_on ? "Ecran allume: ON" : "Ecran allume: OFF",
+        app->backlight_always_on ? TR("Ecran allume: ON", "Backlight on: ON") :
+                                   TR("Ecran allume: OFF", "Backlight on: OFF"),
         OptToggleBacklight,
         options_menu_cb,
         app);
-    submenu_add_item(app->options_menu, "Tester Sonnerie", OptTestJingle, options_menu_cb, app);
-    submenu_add_item(app->options_menu, "Scanner les WiFi", OptWifiScan, options_menu_cb, app);
-    submenu_add_item(app->options_menu, "Saisir SSID", OptWifiSsid, options_menu_cb, app);
-    submenu_add_item(app->options_menu, "Saisir Mot de passe", OptWifiPass, options_menu_cb, app);
-    submenu_add_item(app->options_menu, "Connecter & Sauver", OptWifiConnect, options_menu_cb, app);
+    submenu_add_item(
+        app->options_menu, TR("Tester Sonnerie", "Test Chime"), OptTestJingle, options_menu_cb, app);
+    submenu_add_item(
+        app->options_menu, TR("Scanner les WiFi", "Scan WiFi"), OptWifiScan, options_menu_cb, app);
+    submenu_add_item(
+        app->options_menu, TR("Saisir SSID", "Enter SSID"), OptWifiSsid, options_menu_cb, app);
+    submenu_add_item(
+        app->options_menu,
+        TR("Saisir Mot de passe", "Enter Password"),
+        OptWifiPass,
+        options_menu_cb,
+        app);
+    submenu_add_item(
+        app->options_menu,
+        TR("Connecter & Sauver", "Connect & Save"),
+        OptWifiConnect,
+        options_menu_cb,
+        app);
 }
 
 static void parcels_menu_cb(void* context, uint32_t index) {
@@ -2897,7 +3011,7 @@ static void parcels_menu_cb(void* context, uint32_t index) {
         app->text_buf[0] = '\0';
         text_input_set_result_callback(
             app->text_input, text_input_done_cb, app, app->text_buf, TRACK_NUM_LEN, false);
-        text_input_set_header_text(app->text_input, "Numero de suivi:");
+        text_input_set_header_text(app->text_input, TR("Numero de suivi:", "Tracking number:"));
         view_dispatcher_switch_to_view(app->view_dispatcher, ViewTextInput);
     } else if(index == MAX_PARCELS + 3) {
         // Rename active parcel
@@ -2908,7 +3022,7 @@ static void parcels_menu_cb(void* context, uint32_t index) {
             app->text_buf[PARCEL_NAME_LEN - 1] = '\0';
             text_input_set_result_callback(
                 app->text_input, text_input_done_cb, app, app->text_buf, PARCEL_NAME_LEN, false);
-            text_input_set_header_text(app->text_input, "Renommer le colis:");
+            text_input_set_header_text(app->text_input, TR("Renommer le colis:", "Rename parcel:"));
             view_dispatcher_switch_to_view(app->view_dispatcher, ViewTextInput);
         }
     } else if(index == MAX_PARCELS + 4) {
@@ -2920,7 +3034,8 @@ static void parcels_menu_cb(void* context, uint32_t index) {
             app->text_buf[TRACK_NUM_LEN - 1] = '\0';
             text_input_set_result_callback(
                 app->text_input, text_input_done_cb, app, app->text_buf, TRACK_NUM_LEN, false);
-            text_input_set_header_text(app->text_input, "Modifier le numero:");
+            text_input_set_header_text(
+                app->text_input, TR("Modifier le numero:", "Edit tracking #:"));
             view_dispatcher_switch_to_view(app->view_dispatcher, ViewTextInput);
         }
     } else if(index == MAX_PARCELS + 2) {
@@ -2942,7 +3057,7 @@ static void parcels_menu_cb(void* context, uint32_t index) {
 
 static void rebuild_parcels_menu(ColisApp* app) {
     submenu_reset(app->parcels_menu);
-    submenu_set_header(app->parcels_menu, "Mes colis:");
+    submenu_set_header(app->parcels_menu, TR("Mes colis:", "My parcels:"));
 
     for(uint8_t i = 0; i < app->parcel_count; i++) {
         char item[40];
@@ -2956,15 +3071,31 @@ static void rebuild_parcels_menu(ColisApp* app) {
     }
     if(app->parcel_count < MAX_PARCELS) {
         submenu_add_item(
-            app->parcels_menu, "+ Ajouter un colis...", MAX_PARCELS + 1, parcels_menu_cb, app);
+            app->parcels_menu,
+            TR("+ Ajouter un colis...", "+ Add parcel..."),
+            MAX_PARCELS + 1,
+            parcels_menu_cb,
+            app);
     }
     if(app->parcel_count > 0) {
         submenu_add_item(
-            app->parcels_menu, "Renommer actif...", MAX_PARCELS + 3, parcels_menu_cb, app);
+            app->parcels_menu,
+            TR("Renommer actif...", "Rename active..."),
+            MAX_PARCELS + 3,
+            parcels_menu_cb,
+            app);
         submenu_add_item(
-            app->parcels_menu, "Modifier numero...", MAX_PARCELS + 4, parcels_menu_cb, app);
+            app->parcels_menu,
+            TR("Modifier numero...", "Edit tracking #..."),
+            MAX_PARCELS + 4,
+            parcels_menu_cb,
+            app);
         submenu_add_item(
-            app->parcels_menu, "- Supprimer actif", MAX_PARCELS + 2, parcels_menu_cb, app);
+            app->parcels_menu,
+            TR("- Supprimer actif", "- Delete active"),
+            MAX_PARCELS + 2,
+            parcels_menu_cb,
+            app);
     }
 }
 
@@ -3015,6 +3146,8 @@ int32_t colis_tracker_app(void* p) {
     app->alert_enabled = true;
     app->backlight_always_on = true;
     app->jingle_enabled = true;
+    app->lang_en = false;
+    g_lang_en = false;
     app->countdown = AUTO_REFRESH_SEC;
 
     load_wifi_config(app);
