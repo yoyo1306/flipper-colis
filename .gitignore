@@ -1,0 +1,11 @@
+.vscode/
+dist/debug/
+*.elf
+*.o
+*.pyc
+__pycache__/
+wifi.cfg
+api.cfg
+parcels.cfg
+cache.cfg
+settings.cfg

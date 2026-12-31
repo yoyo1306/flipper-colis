@@ -1,0 +1,12 @@
+App(
+    appid="colis_tracker",
+    name="Suivi Colis",
+    apptype=FlipperAppType.EXTERNAL,
+    entry_point="colis_tracker_app",
+    stack_size=4 * 1024,
+    fap_category="GPIO",
+    fap_icon="colis_10px.png",
+    fap_version="1.0",
+    fap_description="Traqueur de colis multi-transporteurs temps reel via WiFi (UPS, Colissimo, DHL, Cainiao...)",
+    fap_author="yoyo1306",
+)
